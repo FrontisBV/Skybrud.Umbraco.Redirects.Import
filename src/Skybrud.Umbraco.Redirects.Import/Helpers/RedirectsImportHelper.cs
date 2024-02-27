@@ -17,6 +17,7 @@ using Umbraco.Cms.Core.Models.PublishedContent;
 using Umbraco.Cms.Core.Services;
 using Umbraco.Cms.Core.Web;
 using Umbraco.Extensions;
+using System.Linq;
 
 // ReSharper disable StringLiteralTypo
 
@@ -125,6 +126,32 @@ public class RedirectsImportHelper {
 
         result = Umbraco.Content.GetById(key);
         return result != null;
+
+    }
+
+    /// <summary>
+    /// Attempts to get the culture for the specified <paramref name="route"/>
+    /// </summary>
+    /// <param name="route">The route of the content.</param>
+    /// <param name="culture">When this method returns, holds the matching culture.</param>
+    /// <returns><see langword="true"/> if successful; otherwise, <see langword="false"/>.</returns>
+    public bool TryGetCulture(string route, [NotNullWhen(true)] out string? culture) {
+
+        culture = DomainService
+            .GetAll(includeWildcards: false)
+            .Select(x => x.LanguageIsoCode)
+            .FirstOrDefault(languageIsoCode =>
+                route.Equals(
+                    $"/{languageIsoCode}",
+                    StringComparison.InvariantCultureIgnoreCase
+                ) ||
+                route.StartsWith(
+                    $"/{languageIsoCode}/",
+                    StringComparison.InvariantCultureIgnoreCase
+                )
+            );
+
+        return culture != null;
 
     }
 
@@ -411,6 +438,7 @@ public class RedirectsImportHelper {
         string? destinationUrl = row.GetString(Columns.DestinationUrl);
         string? destinationQuery = null;
         string? destinationFragment = null;
+        string? culture = null;
 
         IPublishedContent? destination = null;
 
@@ -522,14 +550,34 @@ public class RedirectsImportHelper {
                     return;
                 }
 
-                if (!TryGetContent(rootNode.Id, destinationUrl, out IPublishedContent? content)) {
-                    item.Errors.Add($"No destination found with URL '{destinationUrl}' starting from root node '{rootNode.Name}' ({rootNode.Id}).");
-                    return;
-                }
+                if (TryGetContent(rootNode.Id, destinationUrl, out IPublishedContent? content)) {
 
-                destination = content;
-                destinationUrl = content.Url();
-                destinationType = RedirectDestinationType.Content;
+                    destination = content;
+                    destinationUrl = content.Url();
+                    destinationType = RedirectDestinationType.Content;
+
+                } else if (
+                    TryGetCulture(destinationUrl, out culture) &&
+                    TryGetContent(
+                        rootNode.Id,
+                        destinationUrl[$"/{culture}".Length..],
+                        out content
+                    )
+                ) {
+
+                    destination = content;
+                    destinationUrl = content.Url(culture);
+                    destinationType = RedirectDestinationType.Content;
+
+                } else {
+
+                    item.Errors.Add(
+                        $"No destination found with URL '{destinationUrl}' starting from root node '{rootNode.Name}' ({rootNode.Id})."
+                    );
+
+                    return;
+
+                }
             }
         } else if (!destinationUrl.StartsWith("http://") && !destinationUrl.StartsWith("https://")) {
             item.Errors.Add($"Destination URL is not a valid URL: {destinationUrl}");
@@ -546,7 +594,6 @@ public class RedirectsImportHelper {
             if (!string.IsNullOrWhiteSpace(value)) destinationFragment = value;
         }
 
-        string? culture = null;
         if (Columns.DestinationCulture is not null) {
             string? value = row.GetString(Columns.DestinationCulture);
             if (!string.IsNullOrWhiteSpace(value)) {
